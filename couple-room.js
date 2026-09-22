@@ -21,6 +21,7 @@
   var originalPostLoudnessToIframe = window.postLoudnessToIframe;
   var tileIds = new WeakMap();
   var tileMetadata = new WeakMap();
+  var tileMotions = new WeakMap();
   var tileIdSequence = 0;
   var hoveredTileId = null;
   var spaceDragPressed = false;
@@ -197,6 +198,7 @@
 
   function validLayoutValue(value) {
     if (!value || typeof value !== "object" || ["auto", "custom"].indexOf(value.mode) === -1) return false;
+    if (typeof value.immediate !== "undefined" && typeof value.immediate !== "boolean") return false;
     if (!Array.isArray(value.placements) || value.placements.length > 30) return false;
     return value.placements.every(function (placement) {
       if (!placement || typeof placement !== "object") return false;
@@ -559,6 +561,9 @@
   }
 
   function clearContainerLayout(container) {
+    var motion = tileMotions.get(container);
+    if (motion) cancelAnimationFrame(motion.frame);
+    tileMotions.delete(container);
     [
       "--couple-room-x",
       "--couple-room-y",
@@ -588,6 +593,37 @@
     element.style.setProperty(property, value);
   }
 
+  // Animate visible footprints only. New targets start from the displayed
+  // rectangle; gesture commands cancel motion and follow the pointer directly.
+  function placeVisibleBounds(container, values) {
+    var properties = ["--couple-room-x", "--couple-room-y", "--couple-room-width", "--couple-room-height"];
+    var signature = values.join(",");
+    var previous = tileMotions.get(container);
+    var immediate = currentLayout.immediate || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (previous && previous.signature === signature && !immediate) return;
+    if (previous) cancelAnimationFrame(previous.frame);
+    var rect = container.getBoundingClientRect();
+    var start = [rect.left / window.innerWidth, rect.top / window.innerHeight, rect.width / window.innerWidth, rect.height / window.innerHeight];
+    var animate = !immediate && container.dataset.coupleRoomPlaced === "1" && rect.width > 0 && rect.height > 0;
+    var motion = { signature: signature, frame: 0 };
+    tileMotions.set(container, motion);
+    function paint(progress) {
+      properties.forEach(function (property, index) {
+        var value = progress === 1 ? values[index] : start[index] + (values[index] - start[index]) * progress;
+        setVariable(container, property, (value * 100) + "%");
+      });
+    }
+    if (!animate) { paint(1); return; }
+    var started = performance.now();
+    function tick(now) {
+      if (!container.isConnected) return;
+      var progress = Math.min(1, (now - started) / 180);
+      paint(1 - Math.pow(1 - progress, 3));
+      if (progress < 1) motion.frame = requestAnimationFrame(tick);
+    }
+    motion.frame = requestAnimationFrame(tick);
+  }
+
   function applyCurrentLayout() {
     var containers = tileContainers();
     var byId = {};
@@ -614,11 +650,8 @@
       var crop = placement.crop || { top: 0, right: 0, bottom: 0, left: 0 };
       var visibleWidth = 1 - crop.left - crop.right;
       var visibleHeight = 1 - crop.top - crop.bottom;
+      placeVisibleBounds(target.container, [bounds.x + bounds.width * crop.left, bounds.y + bounds.height * crop.top, bounds.width * visibleWidth, bounds.height * visibleHeight]);
       target.container.dataset.coupleRoomPlaced = "1";
-      setVariable(target.container, "--couple-room-x", ((bounds.x + bounds.width * crop.left) * 100) + "%");
-      setVariable(target.container, "--couple-room-y", ((bounds.y + bounds.height * crop.top) * 100) + "%");
-      setVariable(target.container, "--couple-room-width", (bounds.width * visibleWidth * 100) + "%");
-      setVariable(target.container, "--couple-room-height", (bounds.height * visibleHeight * 100) + "%");
       setVariable(target.container, "--couple-room-z", String(placement.zIndex || 1));
       if (target.video) {
         setVariable(target.video, "--couple-room-fit", placement.fit);
@@ -637,6 +670,7 @@
     if (!validLayoutValue(value)) return false;
     currentLayout = {
       mode: value.mode,
+      immediate: value.immediate === true,
       placements: value.placements.map(function (placement) {
         return {
           tileId: placement.tileId,
