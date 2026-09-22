@@ -1033,6 +1033,21 @@
   function collectParticipants(tiles) {
     var participants = [];
     var peers = (window.session && session.rpcs) || {};
+    if (window.session && session.streamID) {
+      var localStream = session.streamSrc;
+      var videoTracks = localStream && localStream.getVideoTracks ? localStream.getVideoTracks() : [];
+      var audioTracks = localStream && localStream.getAudioTracks ? localStream.getAudioTracks() : [];
+      participants.push({
+        id: session.streamID,
+        streamId: session.streamID,
+        label: localDisplayName,
+        role: "local",
+        audio: !audioTracks.length ? "absent" : session.muted || localAudioMuted ? "muted" : "live",
+        video: !videoTracks.length ? "absent" : session.videoMuted || session.remoteVideoMuted
+          || videoTracks.every(function (track) { return !track.enabled || track.readyState === "ended"; }) ? "muted" : "live",
+        connection: "connected"
+      });
+    }
     var liveTileIdentities = {};
     tiles.forEach(function (tile) {
       if (tile.participantId) liveTileIdentities[tile.participantId] = true;
@@ -1072,7 +1087,8 @@
       var idValue = stableTileId(container, video, order);
       var previous = tileMetadata.get(container) || {};
       var local = video && video.id === "videosource";
-      var participantId = (video && video.dataset && (video.dataset.UUID || video.dataset.uuid))
+      var participantId = (local && window.session && session.streamID)
+        || (video && video.dataset && (video.dataset.UUID || video.dataset.uuid))
         || holder.dataset.uuid || previous.participantId;
       var streamId = (video && video.dataset && (video.dataset.sid || video.dataset.streamid))
         || holder.dataset.streamid || (local && window.session && session.streamID) || previous.streamId;
@@ -1125,13 +1141,14 @@
     var tiles = collectTiles();
     var participants = collectParticipants(tiles);
     var files = collectFiles();
+    var remoteCount = participants.filter(function (participant) { return participant.role !== "local"; }).length;
     var phase = session && session.roomid
-      ? (participants.length ? "connected" : "joining")
+      ? (remoteCount ? "connected" : "joining")
       : "idle";
     var connection = {
       revision: ++revision,
       phase: phase,
-      peerCount: participants.length,
+      peerCount: remoteCount,
       localStreamId: session && session.streamID || undefined,
       lastChange: Date.now()
     };
