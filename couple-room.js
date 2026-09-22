@@ -20,6 +20,7 @@
   var originalUpdateUserList = window.updateUserList;
   var originalPostLoudnessToIframe = window.postLoudnessToIframe;
   var tileIds = new WeakMap();
+  var tileMetadata = new WeakMap();
   var tileIdSequence = 0;
   var hoveredTileId = null;
   var spaceDragPressed = false;
@@ -543,7 +544,7 @@
   function tileContainers() {
     return Array.prototype.slice.call(document.querySelectorAll(".container_holder_video")).filter(function (container) {
       var video = container.querySelector("video");
-      if (!video) return false;
+      if (!video) return tileMetadata.has(container);
       if (container.id === "minipreview") return false;
       if (video.id === "previewWebcam" || video.closest("#previewWebcamContainer")) return false;
       return true;
@@ -1010,10 +1011,12 @@
         || (peer.streamID && liveTileIdentities[peer.streamID])
       );
       if (hasLiveTile) peersObservedInTiles[peerId] = true;
-      // VDO can retain a disconnected RPC for its retry timeout after its tile
-      // has already been removed. Once a peer has owned a tile, the live tile
-      // roster is the authoritative membership signal for Couple Room.
-      if (peersObservedInTiles[peerId] && !hasLiveTile) return;
+      // A camera-off or reconnecting peer still owns its place even if VDO
+      // removes the video element. Do not mistake presentation visibility for
+      // departure; a closed peer without a live tile can leave the roster.
+      var retainsPlace = peer.reconnecting || peer.video === false || peer.videoMuted;
+      if (peersObservedInTiles[peerId] && !hasLiveTile && !retainsPlace) return;
+      if (peer.closed && !peer.reconnecting && !hasLiveTile) return;
       participants.push({
         id: peerId,
         streamId: peer.streamID || undefined,
@@ -1033,23 +1036,35 @@
       var video = container.querySelector("video");
       var label = holder.querySelector(".video-label");
       var idValue = stableTileId(container, video, order);
+      var previous = tileMetadata.get(container) || {};
+      var local = video && video.id === "videosource";
+      var participantId = (video && video.dataset && (video.dataset.UUID || video.dataset.uuid))
+        || holder.dataset.uuid || previous.participantId;
+      var streamId = (video && video.dataset && (video.dataset.sid || video.dataset.streamid))
+        || holder.dataset.streamid || (local && window.session && session.streamID) || previous.streamId;
+      var peer = participantId && window.session && session.rpcs && session.rpcs[participantId];
+      if (!video && participantId && (!peer || (peer.closed && !peer.reconnecting))) return null;
       var fit = video ? window.getComputedStyle(video).objectFit : "none";
-      return {
+      var tile = {
         id: idValue,
-        participantId: (video && video.dataset && (video.dataset.UUID || video.dataset.uuid)) || holder.dataset.uuid || undefined,
-        streamId: (video && video.dataset && (video.dataset.sid || video.dataset.streamid)) || holder.dataset.streamid || undefined,
-        mediaKind: container.classList.contains("is-screenshare") ? "screen" : video ? "camera" : "unknown",
-        visible: container.getClientRects().length > 0,
+        participantId: participantId || undefined,
+        streamId: streamId || undefined,
+        mediaKind: container.classList.contains("is-screenshare") ? "screen" : "camera",
+        // Custom placements are a complete presentation: omitted IDs are hidden
+        // by CSS, but remain members so a page change cannot trigger a leave loop.
+        visible: currentLayout.mode === "custom" || container.getClientRects().length > 0,
         muted: Boolean(video && video.muted),
         fit: ["cover", "contain", "fill", "scale-down", "none"].indexOf(fit) >= 0 ? fit : "none",
         aspectRatio: video && video.videoWidth > 0 && video.videoHeight > 0
           ? video.videoWidth / video.videoHeight
-          : undefined,
+          : previous.aspectRatio,
         order: order,
-        label: label ? label.textContent.slice(0, 120) : undefined,
+        label: label ? label.textContent.slice(0, 120) : previous.label,
         bounds: normalizedBounds(container)
       };
-    });
+      tileMetadata.set(container, tile);
+      return tile;
+    }).filter(Boolean);
   }
 
   function collectFiles() {
