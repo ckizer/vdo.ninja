@@ -30,7 +30,7 @@
   var audioDestinationRequest = null;
   var lastRaisedHand = null;
   var remoteRaisedHandsByUuid = {};
-  var remoteRaisedHandsByLabel = {};
+  var remoteRaisedHandsByStreamId = {};
 
   document.documentElement.classList.add("couple-room");
 
@@ -746,30 +746,41 @@
   }
 
   function resolveRemoteHandUuid(UUID, label) {
-    if (UUID && session && session.rpcs && session.rpcs[UUID]) return UUID;
-    if (!session || !session.rpcs) return null;
-    var labelKey = normalizedHandLabel(label);
-    var peerIds = Object.keys(session.rpcs);
-    for (var i = 0; i < peerIds.length; i += 1) {
-      var peer = session.rpcs[peerIds[i]];
-      if (peer && normalizedHandLabel(peer.label) === labelKey) return peerIds[i];
+    var peers = (window.session && session.rpcs) || {};
+    if (UUID && peers[UUID]) return UUID;
+    var publisher = UUID && session.pcs && session.pcs[UUID];
+    var streamId = publisher && publisher.streamID;
+    var matches = Object.keys(peers).filter(function (id) {
+      var peer = peers[id];
+      if (!peer || peer.screenShare) return false;
+      if (streamId) return peer.streamID === streamId;
+      return !UUID && normalizedHandLabel(peer.label) === normalizedHandLabel(label);
+    });
+    // Display names are not identities: only use a unique legacy label match.
+    return matches.length === 1 ? matches[0] : UUID || null;
+  }
+
+  function remoteHandIsRaised(UUID, peer) {
+    if (!peer || peer.screenShare) return false;
+    if (Object.prototype.hasOwnProperty.call(remoteRaisedHandsByUuid, UUID)) {
+      return remoteRaisedHandsByUuid[UUID];
     }
-    return null;
+    if (peer.streamID && Object.prototype.hasOwnProperty.call(remoteRaisedHandsByStreamId, peer.streamID)) {
+      return remoteRaisedHandsByStreamId[peer.streamID];
+    }
+    return Boolean(peer.remoteRaisedHandElement && !peer.remoteRaisedHandElement.classList.contains("hidden"));
   }
 
   function setRemoteRaisedHand(UUID, label, raised) {
-    var labelKey = normalizedHandLabel(label);
     var resolvedUUID = resolveRemoteHandUuid(UUID, label);
-    if (labelKey) remoteRaisedHandsByLabel[labelKey] = raised;
     if (resolvedUUID) {
       remoteRaisedHandsByUuid[resolvedUUID] = raised;
-      var peer = session.rpcs[resolvedUUID];
-      decorateRaisedHandElement(peer.remoteRaisedHandElement);
-      if (peer.remoteRaisedHandElement) {
-        peer.remoteRaisedHandElement.classList.toggle("hidden", !raised);
+      var peer = (session.rpcs && session.rpcs[resolvedUUID]) || (session.pcs && session.pcs[UUID]);
+      if (peer && peer.streamID) remoteRaisedHandsByStreamId[peer.streamID] = raised;
+      if (peer) {
+        decorateRaisedHandElement(peer.remoteRaisedHandElement);
+        if (peer.remoteRaisedHandElement) peer.remoteRaisedHandElement.classList.toggle("hidden", !raised);
       }
-      var peerLabelKey = normalizedHandLabel(peer.label);
-      if (peerLabelKey) remoteRaisedHandsByLabel[peerLabelKey] = raised;
       var control = document.getElementById("hands_" + resolvedUUID);
       if (control) control.classList.toggle("hidden", !raised);
     }
@@ -899,6 +910,32 @@
     );
   }
 
+  function localCameraIsOff() {
+    if (!window.session) return false;
+    var stream = session.streamSrc;
+    var tracks = stream && stream.getVideoTracks ? stream.getVideoTracks() : [];
+    return Boolean(session.videoMuted || session.remoteVideoMuted
+      || (stream && (!tracks.length || tracks.every(function (track) { return !track.enabled || track.readyState === "ended"; }))));
+  }
+
+  function remoteCameraIsOff(peer) {
+    return Boolean(peer && (peer.videoMuted || peer.video === false));
+  }
+
+  function ensureLabelStatusIcons(holder) {
+    var label = holder.querySelector(".video-label");
+    if (!label || label.querySelector(".couple-room-status-icons")) return;
+    var icons = document.createElement("span");
+    icons.className = "couple-room-status-icons";
+    icons.setAttribute("aria-hidden", "true");
+    ["hand", "mic", "camera"].forEach(function (kind) {
+      var icon = document.createElement("span");
+      icon.className = "couple-room-status-icon couple-room-status-" + kind;
+      icons.appendChild(icon);
+    });
+    label.insertBefore(icons, label.firstChild);
+  }
+
   function syncRemoteMuteDecorations() {
     var containers = document.querySelectorAll(".container_holder_video.is-not-screenshare");
     for (var i = 0; i < containers.length; i += 1) {
@@ -920,6 +957,12 @@
       var muted = video.id === "videosource"
         ? localAudioMuted
         : remoteAudioIsMuted(video, muteState);
+      var uuid = video.dataset && (video.dataset.UUID || video.dataset.uuid);
+      var peer = uuid && window.session && session.rpcs && session.rpcs[uuid];
+      var cameraOff = video.id === "videosource" ? localCameraIsOff() : remoteCameraIsOff(peer);
+      if (cameraOff) container.dataset.coupleRoomCameraOff = "1";
+      else delete container.dataset.coupleRoomCameraOff;
+      ensureLabelStatusIcons(holder);
       if (muted) {
         container.dataset.coupleRoomAudioMuted = "1";
       } else {
@@ -943,19 +986,7 @@
       } else {
         var UUID = video.dataset && (video.dataset.UUID || video.dataset.uuid);
         var peer = UUID && session && session.rpcs && session.rpcs[UUID];
-        var label = holder.querySelector(".video-label");
-        var labelKey = normalizedHandLabel(label && label.textContent);
-        if (UUID && Object.prototype.hasOwnProperty.call(remoteRaisedHandsByUuid, UUID)) {
-          raised = remoteRaisedHandsByUuid[UUID];
-        } else if (labelKey && Object.prototype.hasOwnProperty.call(remoteRaisedHandsByLabel, labelKey)) {
-          raised = remoteRaisedHandsByLabel[labelKey];
-        } else {
-          raised = Boolean(
-            peer
-            && peer.remoteRaisedHandElement
-            && !peer.remoteRaisedHandElement.classList.contains("hidden")
-          );
-        }
+        raised = remoteHandIsRaised(UUID, peer);
       }
 
       if (raised) {
@@ -1045,7 +1076,8 @@
         audio: !audioTracks.length ? "absent" : session.muted || localAudioMuted ? "muted" : "live",
         video: !videoTracks.length ? "absent" : session.videoMuted || session.remoteVideoMuted
           || videoTracks.every(function (track) { return !track.enabled || track.readyState === "ended"; }) ? "muted" : "live",
-        connection: "connected"
+        connection: "connected",
+        handRaised: Boolean(document.getElementById("raisehandbutton") && document.getElementById("raisehandbutton").dataset.raised === "1")
       });
     }
     var liveTileIdentities = {};
@@ -1073,6 +1105,7 @@
         role: peer.screenShare ? "screen" : "guest",
         audio: peer.audio === false ? "absent" : peer.remoteMuteState ? "muted" : "live",
         video: peer.video === false ? "absent" : peer.videoMuted ? "muted" : "live",
+        handRaised: remoteHandIsRaised(peerId, peer),
         connection: peer.closed ? "closed" : peer.reconnecting ? "reconnecting" : peer.connected === false ? "connecting" : "connected"
       });
     });
