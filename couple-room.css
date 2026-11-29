@@ -215,6 +215,8 @@ html.couple-room .video-label.toprounded {
   filter: none !important;
   text-align: left !important;
   white-space: nowrap !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: background-color 240ms cubic-bezier(0.2, 0.8, 0.2, 1),
     box-shadow 240ms cubic-bezier(0.2, 0.8, 0.2, 1),
     padding 240ms cubic-bezier(0.2, 0.8, 0.2, 1) !important;
@@ -243,6 +245,11 @@ html.couple-room .couple-room-status-icons {
   display: inline-flex;
   vertical-align: -4px;
   height: 18px;
+}
+
+/* The icon strip moves the name into VDO's normally stacked second slot. */
+html.couple-room .video-label > .couple-room-status-icons + span {
+  display: inline;
 }
 
 html.couple-room .couple-room-status-icon {
