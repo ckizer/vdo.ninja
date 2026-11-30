@@ -60,7 +60,14 @@
       "dest": "/api/meetings.mjs"
     },
     {
-      "src": "^/(?:room/)?(?:meetings|schedule|m/[^/]+)/?$",
+      "src": "^/(?:room/)?m/[^/]+/?$",
+      "dest": "/room/meeting-invite.html",
+      "headers": {
+        "Cache-Control": "no-store, max-age=0, must-revalidate"
+      }
+    },
+    {
+      "src": "^/(?:room/)?(?:meetings|schedule)/?$",
       "dest": "/room/index.html",
       "headers": {
         "Cache-Control": "no-store, max-age=0, must-revalidate"
