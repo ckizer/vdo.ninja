@@ -38384,6 +38384,13 @@ async function grabVideo(quality = 0, eleName = "previewWebcam", selector = "sel
 							return;
 						}
 						warnlog(e);
+						// A Less Apart participant can still receive peers when camera capture fails.
+						if (urlParams.has("coupleroom") && session.autostart && !activatedStream
+							&& eleName === "previewWebcam" && getById("previewWebcam")
+							&& (e.name !== "OverconstrainedError" || (quality > 10 && !session.facingMode))) {
+							publishWebcam();
+							return;
+						}
 						if (e.name === "OverconstrainedError") {
 							warnlog(e.message || e);
 							log("Resolution or frameRate didn't work");
