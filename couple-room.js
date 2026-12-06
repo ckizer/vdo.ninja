@@ -5,7 +5,7 @@
   if (!params.has("coupleroom")) return;
 
   var PROTOCOL_VERSION = 1;
-  var ADAPTER_VERSION = "1.9.0";
+  var ADAPTER_VERSION = "1.10.0";
   var PREFIX = "__COUPLE_ROOM_EVENT__:";
   var nonce = params.get("coupleroomnonce") || "";
   var opaqueParent = params.get("coupleroomopaque") === "1";
@@ -27,6 +27,9 @@
   var spaceDragPressed = false;
   var optionCropPressed = false;
   var localAudioMuted = params.has("mute") || params.has("muted") || params.has("m");
+  var voiceCapture = null;
+  var voiceModule = null;
+  var voiceCommandRevision = 0;
   var audioDestinationRequest = null;
   var lastRaisedHand = null;
   var remoteRaisedHandsByUuid = {};
@@ -280,6 +283,7 @@
     }
     if (typeof command.mic === "boolean") {
       localAudioMuted = !command.mic;
+      if (voiceCapture) voiceCapture.sync();
       scheduleRefresh();
     }
     if ((command.close || command.hangup) && !hangupSent) notifyHangup("parent-command");
@@ -320,6 +324,7 @@
             fileState: true,
             raisedHandState: true,
             statsInspection: true,
+            transcription: true,
             originValidation: opaqueParent ? "source-and-nonce" : "exact"
           }
         }, event.data.id);
@@ -329,6 +334,27 @@
       }
       if (event.data.type === "command.execute") {
         executeCommand(event.data.payload && event.data.payload.command, event);
+      }
+      if (event.data.type === "transcription.capture") {
+        var revision = ++voiceCommandRevision;
+        var request = event.data.payload;
+        if (request !== null && (!request || typeof request.key !== "string" ||
+            request.key.length > 160 || !Number.isFinite(request.deadline) ||
+            request.deadline > Date.now() + 20000)) return;
+        if (!request && !voiceModule) { post("transcription.closed", {}); return; }
+        voiceModule = voiceModule || import("./couple-transcription.js")
+          .then(function (module) {
+            voiceCapture = module.createVoiceCapture(post, function () {
+              return localAudioMuted || !window.session || session.muted;
+            });
+            return voiceCapture;
+          });
+        voiceModule.then(function (capture) {
+          if (revision === voiceCommandRevision) return capture.run(request);
+        }).catch(function () {
+          voiceModule = null;
+          post("transcription.error", { reason: "Microphone recording is unavailable on this device." });
+        });
       }
       return;
     }
