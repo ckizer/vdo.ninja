@@ -21,6 +21,7 @@
   var originalPostLoudnessToIframe = window.postLoudnessToIframe;
   var tileIds = new WeakMap();
   var tileMetadata = new WeakMap();
+  var tileTrackIds = new WeakMap();
   var tileMotions = new WeakMap();
   var tileIdSequence = 0;
   var hoveredTileId = null;
@@ -624,35 +625,52 @@
   function placeVisibleBounds(container, values) {
     var properties = ["--couple-room-x", "--couple-room-y", "--couple-room-width", "--couple-room-height"];
     var signature = values.join(",");
+    var sizeSignature = values[2] + "," + values[3];
     var previous = tileMotions.get(container);
     var immediate = currentLayout.immediate || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (previous && previous.signature === signature && !immediate) return;
-    if (previous) cancelAnimationFrame(previous.frame);
-    var rect = container.getBoundingClientRect();
-    var start = [rect.left / window.innerWidth, rect.top / window.innerHeight, rect.width / window.innerWidth, rect.height / window.innerHeight];
-    var animate = !immediate && container.dataset.coupleRoomPlaced === "1" && rect.width > 0 && rect.height > 0;
-    var motion = { signature: signature, frame: 0 };
+    if (previous && previous.signature === signature) {
+      if (!immediate) return false;
+      if (!previous.frame && container.dataset.coupleRoomPlaced === "1") return false;
+    }
+    if (previous && previous.frame) cancelAnimationFrame(previous.frame);
+    var sizeChanged = !previous || previous.sizeSignature !== sizeSignature;
+    var motion = { signature: signature, sizeSignature: sizeSignature, frame: 0 };
     tileMotions.set(container, motion);
-    function paint(progress) {
+    function paint(progress, start) {
       properties.forEach(function (property, index) {
         var value = progress === 1 ? values[index] : start[index] + (values[index] - start[index]) * progress;
         setVariable(container, property, (value * 100) + "%");
       });
     }
-    if (!animate) { paint(1); return; }
+    if (immediate || container.dataset.coupleRoomPlaced !== "1") {
+      paint(1);
+      return sizeChanged;
+    }
+    var rect = container.getBoundingClientRect();
+    var start = [rect.left / window.innerWidth, rect.top / window.innerHeight, rect.width / window.innerWidth, rect.height / window.innerHeight];
+    if (!(rect.width > 0 && rect.height > 0)) {
+      paint(1);
+      return sizeChanged;
+    }
     var started = performance.now();
     function tick(now) {
       if (!container.isConnected) return;
       var progress = Math.min(1, (now - started) / 180);
-      paint(1 - Math.pow(1 - progress, 3));
-      if (progress < 1) motion.frame = requestAnimationFrame(tick);
+      paint(1 - Math.pow(1 - progress, 3), start);
+      if (progress < 1) {
+        motion.frame = requestAnimationFrame(tick);
+      } else {
+        motion.frame = 0;
+      }
     }
     motion.frame = requestAnimationFrame(tick);
+    return sizeChanged;
   }
 
   function applyCurrentLayout() {
     var containers = tileContainers();
     var byId = {};
+    var sizeChanged = false;
     containers.forEach(function (container, order) {
       var video = container.querySelector("video");
       var tileId = stableTileId(container, video, order);
@@ -663,7 +681,7 @@
     if (currentLayout.mode !== "custom") {
       containers.forEach(clearContainerLayout);
       document.documentElement.dataset.coupleRoomLayout = "auto";
-      return;
+      return { sizeChanged: true };
     }
 
     document.documentElement.dataset.coupleRoomLayout = "custom";
@@ -676,20 +694,45 @@
       var crop = placement.crop || { top: 0, right: 0, bottom: 0, left: 0 };
       var visibleWidth = 1 - crop.left - crop.right;
       var visibleHeight = 1 - crop.top - crop.bottom;
-      placeVisibleBounds(target.container, [bounds.x + bounds.width * crop.left, bounds.y + bounds.height * crop.top, bounds.width * visibleWidth, bounds.height * visibleHeight]);
+      if (
+        placeVisibleBounds(target.container, [
+          bounds.x + bounds.width * crop.left,
+          bounds.y + bounds.height * crop.top,
+          bounds.width * visibleWidth,
+          bounds.height * visibleHeight
+        ])
+      ) {
+        sizeChanged = true;
+      }
       target.container.dataset.coupleRoomPlaced = "1";
       setVariable(target.container, "--couple-room-z", String(placement.zIndex || 1));
       if (target.video) {
-        setVariable(target.video, "--couple-room-fit", placement.fit);
-        setVariable(target.video, "--couple-room-media-left", (-crop.left / visibleWidth * 100) + "%");
-        setVariable(target.video, "--couple-room-media-top", (-crop.top / visibleHeight * 100) + "%");
-        setVariable(target.video, "--couple-room-media-width", (100 / visibleWidth) + "%");
-        setVariable(target.video, "--couple-room-media-height", (100 / visibleHeight) + "%");
+        var nextFit = placement.fit;
+        var nextLeft = (-crop.left / visibleWidth * 100) + "%";
+        var nextTop = (-crop.top / visibleHeight * 100) + "%";
+        var nextWidth = (100 / visibleWidth) + "%";
+        var nextHeight = (100 / visibleHeight) + "%";
+        if (
+          target.video.style.getPropertyValue("--couple-room-fit") !== nextFit ||
+          target.video.style.getPropertyValue("--couple-room-media-width") !== nextWidth ||
+          target.video.style.getPropertyValue("--couple-room-media-height") !== nextHeight
+        ) {
+          sizeChanged = true;
+        }
+        setVariable(target.video, "--couple-room-fit", nextFit);
+        setVariable(target.video, "--couple-room-media-left", nextLeft);
+        setVariable(target.video, "--couple-room-media-top", nextTop);
+        setVariable(target.video, "--couple-room-media-width", nextWidth);
+        setVariable(target.video, "--couple-room-media-height", nextHeight);
       }
     });
     Object.keys(byId).forEach(function (tileId) {
-      if (!placedIds[tileId]) clearContainerLayout(byId[tileId].container);
+      if (!placedIds[tileId]) {
+        clearContainerLayout(byId[tileId].container);
+        sizeChanged = true;
+      }
     });
+    return { sizeChanged: sizeChanged };
   }
 
   function setLayout(value) {
@@ -718,7 +761,15 @@
         };
       })
     };
-    applyCurrentLayout();
+    var changes = applyCurrentLayout();
+    if (domObserver) domObserver.takeRecords();
+    if (currentLayout.immediate) {
+      if (changes.sizeChanged) {
+        positionLabels();
+        if (domObserver) domObserver.takeRecords();
+      }
+      return true;
+    }
     scheduleRefresh();
     return true;
   }
@@ -1138,6 +1189,15 @@
     return participants;
   }
 
+  function activeVideoTrackId(video) {
+    var stream = video && video.srcObject;
+    var tracks = stream && typeof stream.getVideoTracks === "function" ? stream.getVideoTracks() : [];
+    for (var i = 0; i < tracks.length; i += 1) {
+      if (tracks[i] && tracks[i].readyState !== "ended") return tracks[i].id || "";
+    }
+    return "";
+  }
+
   function collectTiles() {
     return tileContainers().map(function (container, order) {
       var holder = container.querySelector(".holder") || container;
@@ -1153,6 +1213,12 @@
         || holder.dataset.streamid || (local && window.session && session.streamID) || previous.streamId;
       var peer = participantId && window.session && session.rpcs && session.rpcs[participantId];
       if (!video && participantId && (!peer || (peer.closed && !peer.reconnecting))) return null;
+      var trackId = activeVideoTrackId(video);
+      var previousTrackId = tileTrackIds.get(container) || "";
+      var trackChanged = Boolean(previousTrackId && trackId !== previousTrackId);
+      // Keep the last ID across a detached stream while the next camera connects.
+      if (trackId) tileTrackIds.set(container, trackId);
+
       var fit = video ? window.getComputedStyle(video).objectFit : "none";
       var tile = {
         id: idValue,
@@ -1164,9 +1230,9 @@
         visible: currentLayout.mode === "custom" || container.getClientRects().length > 0,
         muted: Boolean(video && video.muted),
         fit: ["cover", "contain", "fill", "scale-down", "none"].indexOf(fit) >= 0 ? fit : "none",
-        aspectRatio: video && video.videoWidth > 0 && video.videoHeight > 0
+        aspectRatio: (trackId || !previousTrackId) && video && video.videoWidth > 0 && video.videoHeight > 0
           ? video.videoWidth / video.videoHeight
-          : previous.aspectRatio,
+          : (trackChanged ? undefined : previous.aspectRatio),
         order: order,
         label: label ? label.textContent.slice(0, 120) : previous.label,
         bounds: normalizedBounds(container)
@@ -1281,6 +1347,10 @@
     enforceLocalAudioMute();
     removeHiddenUsers();
     cleanTileChrome();
+    if (currentLayout.immediate) {
+      if (hasVisibleHangup()) notifyHangup("vdo-hangup-screen");
+      return;
+    }
     applyCurrentLayout();
     removeLegacyLabelStatusIcons();
     positionLabels();
@@ -1298,12 +1368,31 @@
     requestAnimationFrame(refresh);
   }
 
-  new MutationObserver(scheduleRefresh).observe(document.documentElement, {
+  function isAudioMeterStyleMutation(record) {
+    if (record.type !== "attributes" || record.attributeName !== "style") return false;
+    var target = record.target;
+    return Boolean(
+      target
+      && target.classList
+      && target.classList.contains("couple-room-audio-meter")
+    );
+  }
+
+  var domObserver = new MutationObserver(function (records) {
+    if (records.length && records.every(isAudioMeterStyleMutation)) return;
+    scheduleRefresh();
+  });
+  domObserver.observe(document.documentElement, {
     childList: true,
     subtree: true,
     attributes: true,
     attributeFilter: ["class", "style", "data-streamid", "data-uuid", "data-sid", "data-raised"]
   });
+  function handleVideoDimensionsEvent(event) {
+    if (event.target && event.target.tagName === "VIDEO") scheduleRefresh();
+  }
+  document.addEventListener("loadedmetadata", handleVideoDimensionsEvent, true);
+  document.addEventListener("resize", handleVideoDimensionsEvent, true);
   window.addEventListener("resize", scheduleRefresh);
   document.addEventListener("contextmenu", function (event) {
     if (event.target && event.target.closest && event.target.closest(".container_holder_video")) {

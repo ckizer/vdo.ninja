@@ -4161,14 +4161,33 @@ async function main() {
 			fakeElement.autoplay = true;
 			fakeElement.loop = true;
 			fakeElement.muted = true;
-			fakeElement.src = "./media/fakesteve.webm";
-			fakeElement.labelText = "Fake Steve\\n@steveseguin\\nhe\/him";
+			fakeElement.defaultMuted = true;
+			fakeElement.playsInline = true;
+			fakeElement.setAttribute("muted", "");
+			fakeElement.setAttribute("playsinline", "");
+			fakeElement.src = "./media/aicourt.webm";
+			fakeElement.labelText = "Court's AI Twin";
 			fakeElement.dataset.sid = fakeElement.id = parseInt(Math.random() * 10000000000);
+			fakeElement.addEventListener("loadeddata", function () {
+				fakeElement.play().catch(function () {});
+			});
+			fakeElement.addEventListener("pause", function () {
+				if (fakeElement.isConnected && !fakeElement.ended) {
+					queueMicrotask(function () {
+						if (fakeElement.isConnected && fakeElement.paused) {
+							fakeElement.play().catch(function () {});
+						}
+					});
+				}
+			});
 			session.fakeFeeds.push(fakeElement);
 		}
 		if ((session.view!==false) || session.whipView || session.scene !== false || session.whepInput) {
 			setTimeout(function () {
 				updateMixer();
+				session.fakeFeeds.forEach(function (el) {
+					el.play().catch(function () {});
+				});
 			}, 1000);
 		}
 	}
