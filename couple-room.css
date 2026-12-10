@@ -107,8 +107,9 @@ html.couple-room .container_holder_video.is-not-screenshare[data-couple-room-cam
   /*box-shadow: inset 0px 0px 8px -1px rgba(255, 27, 50, 0.75), inset 0px 0px 0px 1px rgba(255, 0, 0, 0.25);*/
 }
 
+html.couple-room .container_holder_video.is-not-screenshare > .holder,
 html.couple-room .container_holder_video.is-not-screenshare video {
-    background: #666 !important;
+  background: #171717 !important;
 }
 
 html.couple-room[data-couple-room-layout="custom"] .container_holder_video[data-couple-room-placed="1"] {
